@@ -3,6 +3,12 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "predev": "npm run build",
+    "dev": "node scripts/serve.mjs",
+    "check": "node --check src/content.js && node --check src/routes.js && node --check src/site.js && node --check src/app.js && node --check src/owner-page.js && node --check src/owner.js && node --check scripts/build.mjs && node --check scripts/serve.mjs && node --check netlify/functions/api.mjs && node --check netlify/functions/seo.mjs"
+  },
   "dependencies": {
     "@netlify/blobs": "^8.1.0"
   }
