@@ -17,6 +17,7 @@ import {
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
+import { SERVICES, SERVICE_PAGES, POSTS, VIDEO_CATEGORIES } from "../../src/content.js";
 
 // ---------- config ----------
 // The sign-up form mentions OWNER_SETUP_KEY, so accept either variable name.
@@ -132,7 +133,8 @@ async function rateLimit(bucket, ip, limit, windowSec) {
     const key = `rl:${bucket}:${sha256hex(ip).slice(0, 24)}:${win}`;
     const n = Number((await store.get(key)) || 0);
     if (n >= limit) return false;
-    await store.set(key, String(n + 1));
+    // TTL so rate-limit keys expire with the window and don't grow the store forever.
+    await store.set(key, String(n + 1), { ttl: windowSec + 120 });
   } catch {}
   return true;
 }
@@ -209,7 +211,7 @@ const SEED_PROJECTS = [
     description: "Billing counter for a working restaurant: item codes for quick entry, menu categories, KOT and bills, in Hindi. Built for Shree Mahamaya Hotel's restaurant.",
     descriptionHi: "चालू रेस्टोरेंट का बिलिंग काउंटर: तेज़ एंट्री के लिए आइटम कोड, मेन्यू कैटेगरी, KOT और बिल, हिंदी में। श्री महामाया होटल के रेस्टोरेंट के लिए बना।",
     tags: ["Restaurant", "POS"], stack: ["PWA", "Netlify"], image: "/assets/proj-pos.webp", liveUrl: "https://mahamayapos.netlify.app", createdAt: T0, updatedAt: T0 },
-  { id: "seed-mahakhata", slug: "mahakhata", name: "Mahakhata", nameHi: "महाखाता", status: "published", featured: false, year: "2026", type: "Web application", category: "Business tools",
+  { id: "seed-mahakhata", slug: "mahakhata", name: "MahaKhata", nameHi: "महाखाता", status: "published", featured: false, year: "2026", type: "Web application", category: "Business tools",
     descriptor: "A Hindi udhaar and khata ledger for shops.", descriptorHi: "दुकानों के लिए हिंदी उधार-खाता ऐप।",
     description: "Track customers, credit given and money received, expenses and reports from your phone, in Hindi.",
     descriptionHi: "ग्राहक, उधार, जमा, खर्च और रिपोर्ट, सब फ़ोन से और हिंदी में।",
@@ -219,6 +221,8 @@ const SEED_PROJECTS = [
 const getOwner = () => getJSON("owner", null);
 const getSettings = () => getJSON("settings", { recipients: "", emailEnabled: true, showConcepts: false });
 const getProjects = async () => (await getJSON("projects", null)) ?? SEED_PROJECTS.map((p) => ({ ...p }));
+const getServices = async () => (await getJSON("services", null)) ?? SERVICES.map((service) => ({ ...service, detail: SERVICE_PAGES[service.slug] || null }));
+const getPosts = async () => (await getJSON("blog-posts", null)) ?? POSTS;
 
 // Enquiries: one blob per enquiry (the old single-array blob lost data when two people submitted at once).
 // Anything still in the legacy "enquiries" array is migrated on first read.
@@ -294,6 +298,59 @@ function isHttpUrl(v) {
   }
 }
 
+// ---------- videos ----------
+// Only YouTube and Vimeo embeds are accepted. We store the provider and video
+// ID, not a video file; large media therefore never enters Functions or Blobs.
+function parseVideoUrl(value) {
+  const raw = str(value, 1000);
+  let u;
+  try { u = new URL(raw); } catch { throw new Error("Use a valid YouTube or Vimeo link."); }
+  if (!["http:", "https:"].includes(u.protocol) || u.username || u.password)
+    throw new Error("Use a valid YouTube or Vimeo link.");
+  const host = u.hostname.toLowerCase().replace(/^www\./, "");
+  const parts = u.pathname.split("/").filter(Boolean);
+  let provider = "";
+  let videoId = "";
+  if (host === "youtu.be") {
+    provider = "youtube";
+    videoId = parts[0] || "";
+  } else if (["youtube.com", "m.youtube.com", "youtube-nocookie.com"].includes(host)) {
+    provider = "youtube";
+    if (u.pathname === "/watch") videoId = u.searchParams.get("v") || "";
+    else if (["embed", "shorts", "live"].includes(parts[0])) videoId = parts[1] || "";
+  } else if (["vimeo.com", "player.vimeo.com"].includes(host)) {
+    provider = "vimeo";
+    videoId = host === "player.vimeo.com" && parts[0] === "video" ? parts[1] || "" : parts[0] || "";
+  } else {
+    throw new Error("Use a YouTube or Vimeo video link.");
+  }
+  const valid = provider === "youtube" ? /^[A-Za-z0-9_-]{6,20}$/.test(videoId) : /^\d{1,15}$/.test(videoId);
+  if (!valid) throw new Error("That video link does not contain a valid video ID.");
+  return { provider, videoId, url: raw };
+}
+
+function cleanVideo(body, existing = {}) {
+  const out = { ...existing };
+  const fields = { title: 160, titleHi: 160, description: 2000, descriptionHi: 2000, category: 80, product: 80 };
+  for (const [key, max] of Object.entries(fields)) if (key in body) out[key] = str(body[key], max);
+  if ("url" in body) Object.assign(out, parseVideoUrl(body.url));
+  if (!out.provider || !out.videoId) throw new Error("Add a YouTube or Vimeo video link.");
+  if ("status" in body) out.status = body.status === "published" ? "published" : "draft";
+  if ("featured" in body) out.featured = body.featured === true;
+  return out;
+}
+
+const getVideos = async () => {
+  const videos = await getJSON("videos", []);
+  return Array.isArray(videos) ? videos : [];
+};
+const publicVideo = (v) => ({
+  id: v.id, title: v.title, titleHi: v.titleHi, description: v.description,
+  descriptionHi: v.descriptionHi, category: v.category, product: v.product,
+  provider: v.provider, videoId: v.videoId, status: v.status || "draft", featured: !!v.featured,
+  createdAt: v.createdAt, updatedAt: v.updatedAt,
+});
+
 // Whitelist + validate project fields (the old code stored whatever JSON the client sent)
 function cleanProject(body, existing = {}) {
   const out = { ...existing };
@@ -348,6 +405,7 @@ async function sendEnquiryEmail(enquiry, recipients) {
     ["Reference", enquiry.reference],
     ["Name", enquiry.name],
     ["Email", enquiry.email],
+    ["WhatsApp", enquiry.whatsapp],
     ["Company / Business", enquiry.company || enquiry.business],
     ["Service", enquiry.service],
     ["Budget", enquiry.budget],
@@ -517,6 +575,18 @@ export default async function handler(req) {
       return ok({ projects: projects.filter((p) => p.status === "published").map(publicProject), showConcepts: settings.showConcepts === true });
     }
 
+    if (path === "/videos" && req.method === "GET") {
+      const product = str(url.searchParams.get("product"), 80);
+      const category = str(url.searchParams.get("category"), 80);
+      const videos = (await getVideos())
+        .filter((v) => v.status === "published")
+        .filter((v) => !product || v.product === product)
+        .filter((v) => !category || v.category === category)
+        .sort((a, b) => Number(!!b.featured) - Number(!!a.featured) || String(b.createdAt || "").localeCompare(String(a.createdAt || "")))
+        .map(publicVideo);
+      return ok({ videos });
+    }
+
     if (path === "/enquiries" && req.method === "POST") {
       if (!(await rateLimit("enquiry", clientIp(req), 5, 3600))) return fail("Too many enquiries from this connection. Please try again later.", 429);
       const body = await readJson(req);
@@ -526,8 +596,11 @@ export default async function handler(req) {
 
       const name = str(body.name, 120);
       const email = str(body.email, 200).toLowerCase();
+      const whatsapp = str(body.whatsapp, 40);
       if (name.length < 2) return fail("Please add your name (at least 2 characters).");
-      if (!EMAIL_RE.test(email)) return fail("Please enter a valid email address.");
+      if (email && !EMAIL_RE.test(email)) return fail("Please enter a valid email address.");
+      if (whatsapp && !/^\+?[0-9\s()\-]{7,40}$/.test(whatsapp)) return fail("Please enter a valid WhatsApp number.");
+      if (!email && !whatsapp) return fail("Please enter an email address or WhatsApp number so we can reply.");
       if (!body.consent) return fail("Please confirm we can contact you about your project.");
 
       const enquiry = {
@@ -545,6 +618,7 @@ export default async function handler(req) {
         timeline: str(body.timeline, 120),
         name,
         email,
+        whatsapp,
         company: str(body.company, 160),
         details: str(body.details, 5000),
         features: str(body.features, 2000),
@@ -582,14 +656,61 @@ export default async function handler(req) {
     }
 
     // ================= ADMIN (protected) =================
+    if (path === "/admin/videos" && req.method === "GET") {
+      const a = authed();
+      if (a) return a;
+      const videos = (await getVideos()).sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+      return ok({ videos: videos.map((v) => ({ ...publicVideo(v), url: v.url || "" })) });
+    }
+
+    if (path === "/admin/videos" && req.method === "POST") {
+      const a = authed();
+      if (a) return a;
+      const body = await readJson(req);
+      let fields;
+      try { fields = cleanVideo(body); } catch (e) { return fail(e.message); }
+      if (!fields.title || fields.title.length < 2) return fail("Add a video title.");
+      const now = new Date().toISOString();
+      const video = { ...fields, status: fields.status || "draft", id: randomUUID(), createdAt: now, updatedAt: now };
+      const videos = await getVideos();
+      videos.unshift(video);
+      await setJSON("videos", videos);
+      return ok({ video: { ...publicVideo(video), url: video.url } }, 201);
+    }
+
+    if (/^\/admin\/videos\/[^/]+$/.test(path) && ["PUT", "DELETE"].includes(req.method)) {
+      const a = authed();
+      if (a) return a;
+      const id = path.split("/").pop();
+      const videos = await getVideos();
+      const index = videos.findIndex((v) => v.id === id);
+      if (index < 0) return fail("Video not found.", 404);
+      if (req.method === "DELETE") {
+        videos.splice(index, 1);
+        await setJSON("videos", videos);
+        return ok({ ok: true });
+      }
+      const body = await readJson(req);
+      let fields;
+      try { fields = cleanVideo(body, videos[index]); } catch (e) { return fail(e.message); }
+      if (!fields.title || fields.title.length < 2) return fail("Add a video title.");
+      const video = { ...fields, id, createdAt: videos[index].createdAt, updatedAt: new Date().toISOString() };
+      videos[index] = video;
+      await setJSON("videos", videos);
+      return ok({ video: { ...publicVideo(video), url: video.url || "" } });
+    }
+
     if (path === "/admin/overview" && req.method === "GET") {
       const a = authed();
       if (a) return a;
-      const [projects, enquiries, settings] = await Promise.all([getProjects(), listEnquiries(), getSettings()]);
+      const [projects, enquiries, settings, services, posts] = await Promise.all([getProjects(), listEnquiries(), getSettings(), getServices(), getPosts()]);
       return ok({
         projects: projects.map((p) => ({ ...p, completed: true, theme: "managed" })),
         enquiries,
         settings,
+        services,
+        posts,
+        videoCategories: VIDEO_CATEGORIES,
         mail: { configured: !!RESEND_API_KEY, enabled: settings.emailEnabled !== false },
       });
     }
@@ -697,7 +818,7 @@ export default async function handler(req) {
       const settings = {
         recipients: str(body.recipients, 600),
         emailEnabled: body.emailEnabled !== false,
-        showConcepts: body.showConcepts !== false,
+        showConcepts: body.showConcepts === true,
       };
       await setJSON("settings", settings);
       return ok({ settings, mail: { configured: !!RESEND_API_KEY, enabled: settings.emailEnabled } });
