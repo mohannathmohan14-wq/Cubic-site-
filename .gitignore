@@ -7,6 +7,10 @@ node_modules/
 /owner.js
 /owner.css
 /favicon.svg
+/favicon.ico
+/favicon-16x16.png
+/favicon-32x32.png
+/apple-touch-icon.png
 /about/
 /blog/
 /contact/

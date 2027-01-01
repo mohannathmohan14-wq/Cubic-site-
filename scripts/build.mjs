@@ -33,7 +33,9 @@ await output("owner.html", cleanHtml(ownerLayout()));
 for (const name of ["app.js", "theme.css", "owner.js", "owner.css"]) {
   await copyFile(resolve(root, "src", name), resolve(root, name));
 }
-await output("favicon.svg", `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#101012"/><g fill="none" stroke="#c3a8ff" stroke-width="2.5" stroke-linejoin="round"><path d="m32 10 19 11v22L32 54 13 43V21Z"/><path d="m13 21 19 11 19-11M32 32v22M22.5 15.5 42 27v11l-10 5.5-10-5.5V27l19.5-11.5"/></g></svg>\n`);
+for (const name of ["favicon.svg", "favicon.ico", "favicon-16x16.png", "favicon-32x32.png", "apple-touch-icon.png"]) {
+  await copyFile(resolve(root, "src", "icons", name), resolve(root, name));
+}
 
 console.log(`Built ${pages.length} public pages plus owner.html.`);
 console.log("Routes:", PUBLIC_ROUTES.join(" "));
